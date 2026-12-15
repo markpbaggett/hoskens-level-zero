@@ -13,6 +13,7 @@ Inputs:
                             geometry, Feature or FeatureCollection, written as IIIF navPlace
     image-map.tsv           optional overrides: image_id <TAB> identifier, for scans whose
                             filename points at the wrong metadata row
+    content/{page}.md       prose pages in Markdown; the first "# " heading is the page title
 
 Output (all URLs relative to --base-url):
     iiif/{image id}/info.json                    Image API 3.0 info.json (level0) + tiles/sizes
@@ -25,6 +26,7 @@ Output (all URLs relative to --base-url):
     index.html                                   browsable listing
     items/{image id}/index.html                  landing page with an embedded Clover viewer
     edifices/{group}/index.html                  edifice page, Clover showing the edifice manifest
+    {page}/index.html                            one per content/{page}.md, e.g. metadata-mapping/
 """
 
 import argparse
@@ -39,6 +41,7 @@ import urllib.parse
 from collections import OrderedDict
 from pathlib import Path
 
+import markdown
 from PIL import Image
 
 Image.MAX_IMAGE_PIXELS = None
@@ -439,7 +442,8 @@ def page_shell(title, root, header, body, head_extra=""):
 <link rel="stylesheet" href="{root}static/site.css">
 {head_extra}</head><body>
 <a class="skip-link" href="#main">Skip to main content</a>
-<div class="top-bar"><div class="wrap">{link(root or './', 'IIIF Level 0 Images')} &middot; IIIF Image API 3.0 &middot; Level 0</div></div>
+<div class="top-bar"><div class="wrap"><span>{link(root or './', 'IIIF Level 0 Images')} &middot; IIIF Image API 3.0 &middot; Level 0</span>
+<nav aria-label="Site">{link(root + 'metadata-mapping/', 'Metadata mapping')}</nav></div></div>
 {header}
 <main id="main" class="wrap">
 {body}
@@ -602,6 +606,40 @@ def write_item_pages(out: Path, base: str, cats, edifice_files, image_files):
                                            f'<script src="{CLOVER_JS}"></script>\n'))
 
 
+def write_content_pages(out: Path, content: Path):
+    """Render each content/{page}.md to {page}/index.html, with a table of contents."""
+    root = "../"
+    for src in sorted(content.glob("*.md")):
+        first, _, text = src.read_text(encoding="utf-8").lstrip().partition("\n")
+        if not first.startswith("# "):
+            raise SystemExit(f"{src}: the first line must be a '# ' heading (the page title)")
+        title = first[2:].strip()
+        md = markdown.Markdown(extensions=["tables", "fenced_code", "sane_lists", "toc"],
+                               extension_configs={"toc": {"toc_depth": "2-3"}})
+        body = md.convert(text)
+        # Wide tables and code scroll in their own box; tabindex lets the keyboard scroll them.
+        body = (body.replace("<table>", "<div class='table-wrap' tabindex='0'><table>")
+                    .replace("</table>", "</table></div>")
+                    .replace("<pre>", "<pre tabindex='0'>"))
+        header = f"""<header class="site-header site-header--compact"><div class="wrap">
+<nav class="breadcrumb" aria-label="Breadcrumb"><ol>
+<li>{link(root, 'Home')}</li>
+<li>{esc(src.stem.replace('-', ' ').capitalize())}</li>
+</ol></nav>
+<h1>{esc(title)}</h1>
+</div></header>"""
+        page = f"""<div class="prose-layout">
+<nav class="page-toc" aria-labelledby="toc-title"><p id="toc-title">On this page</p>
+{md.toc}</nav>
+<article class="prose">
+{body}
+</article>
+</div>"""
+        dest = out / src.stem / "index.html"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(page_shell(title, root, header, page), encoding="utf-8")
+
+
 # ---------------------------------------------------------------- main
 
 def main():
@@ -611,6 +649,7 @@ def main():
     ap.add_argument("--metadata", default="metadata.tsv", type=Path)
     ap.add_argument("--image-map", default="image-map.tsv", type=Path)
     ap.add_argument("--geo", default="geo", type=Path, help="folder of optional {edifice group}.geojson files")
+    ap.add_argument("--content", default="content", type=Path, help="folder of Markdown pages")
     ap.add_argument("--out", default="_site", type=Path)
     ap.add_argument("--label", default="Sample IIIF Manifest", help="label for manifests/all.json and collection.json")
     args = ap.parse_args()
@@ -723,6 +762,7 @@ def main():
     write_index(args.out, base, cats, edifice_files, image_files)
     write_item_pages(args.out, base, cats, edifice_files, image_files)
     write_edifice_pages(args.out, base, cats, edifice_files, image_files)
+    write_content_pages(args.out, args.content)
     static = Path(__file__).resolve().parent.parent / "static"
     if static.is_dir():
         shutil.copytree(static, args.out / "static")
